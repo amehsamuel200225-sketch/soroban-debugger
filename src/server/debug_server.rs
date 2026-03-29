@@ -472,37 +472,36 @@ impl DebugServer {
                     },
                 },
                 DebugRequest::Execute { function, args } => {
-                    if let Some(count) = self.repeat_count {
-                        if count > 1 {
-                            if let Some(wasm) = &self.contract_wasm {
-                                let breakpoints = self.engine.as_ref().map(|e| e.breakpoints().list().into_iter().map(|b| b.function).collect()).unwrap_or_default();
-                                let initial_storage = self.engine.as_ref().and_then(|e| e.executor().get_storage_snapshot().ok()).and_then(|s| serde_json::to_string(&s).ok());
-                                let runner = crate::repeat::RepeatRunner::new(wasm.clone(), breakpoints, initial_storage);
-                                match runner.run(&function, args.as_deref(), count) {
-                                    Ok(stats) => {
-                                        let output = format!("--- Repeat Execution ({} runs) ---\n\nDuration:\n  Min: {:.2}ms, Max: {:.2}ms, Avg: {:.2}ms\n\nCPU Instructions:\n  Min: {}, Max: {}, Avg: {}\n\nMemory (bytes):\n  Min: {}, Max: {}, Avg: {}\n\nResults: {}", 
-                                            count, 
-                                            stats.min_duration.as_secs_f64()*1000.0, stats.max_duration.as_secs_f64()*1000.0, stats.avg_duration.as_secs_f64()*1000.0,
-                                            stats.min_cpu, stats.max_cpu, stats.avg_cpu,
-                                            stats.min_memory, stats.max_memory, stats.avg_memory,
-                                            if stats.inconsistent_results { "INCONSISTENT" } else { "CONSISTENT" }
-                                        );
-                                        return Ok(DebugResponse::ExecutionResult {
-                                            success: true,
-                                            output,
-                                            error: None,
-                                            paused: false,
-                                            completed: true,
-                                            source_location: None,
-                                        });
-                                    }
-                                    Err(e) => return Ok(DebugResponse::Error { message: e.to_string() }),
+                    if let Some(res) = if let Some(count) = self.repeat_count.filter(|&c| c > 1) {
+                        if let Some(wasm) = &self.contract_wasm {
+                            let breakpoints = self.engine.as_ref().map(|e| e.breakpoints().list().into_iter().collect()).unwrap_or_default();
+                            let initial_storage = self.engine.as_ref().and_then(|e| e.executor().get_storage_snapshot().ok()).and_then(|s| serde_json::to_string(&s).ok());
+                            let runner = crate::repeat::RepeatRunner::new(wasm.clone(), breakpoints, initial_storage);
+                            match runner.run(&function, args.as_deref(), count) {
+                                Ok(stats) => {
+                                    let output = format!("--- Repeat Execution ({} runs) ---\n\nDuration:\n  Min: {:.2}ms, Max: {:.2}ms, Avg: {:.2}ms\n\nCPU Instructions:\n  Min: {}, Max: {}, Avg: {}\n\nMemory (bytes):\n  Min: {}, Max: {}, Avg: {}\n\nResults: {}", 
+                                        count, 
+                                        stats.min_duration.as_secs_f64()*1000.0, stats.max_duration.as_secs_f64()*1000.0, stats.avg_duration.as_secs_f64()*1000.0,
+                                        stats.min_cpu, stats.max_cpu, stats.avg_cpu,
+                                        stats.min_memory, stats.max_memory, stats.avg_memory,
+                                        if stats.inconsistent_results { "INCONSISTENT" } else { "CONSISTENT" }
+                                    );
+                                    Some(DebugResponse::ExecutionResult {
+                                        success: true,
+                                        output,
+                                        error: None,
+                                        paused: false,
+                                        completed: true,
+                                        source_location: None,
+                                    })
                                 }
+                                Err(e) => Some(DebugResponse::Error { message: e.to_string() }),
                             }
-                        }
-                    }
-
-                    match self.engine.as_mut() {
+                        } else { None }
+                    } else { None } {
+                        res
+                    } else {
+                        match self.engine.as_mut() {
                     Some(engine) if engine.breakpoints().should_break(&function) => {
                         match current_storage(engine) {
                             Ok(storage) => match engine.breakpoints_mut().on_hit(
@@ -564,7 +563,9 @@ impl DebugServer {
                     None => DebugResponse::Error {
                         message: "No contract loaded".to_string(),
                     },
-                },
+                }
+            }
+        },
                 DebugRequest::Step | DebugRequest::StepIn => match self.engine.as_mut() {
                     Some(engine) => match engine.step_into() {
                         Ok(_) => {
@@ -1188,7 +1189,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_graceful_shutdown_on_signal() {
-        let server = DebugServer::new(None, None, None).expect("Failed to create server");
+        let server = DebugServer::new(None, None, None, None, Vec::new()).expect("Failed to create server");
         let shutdown = server.shutdown.clone();
 
         let local = tokio::task::LocalSet::new();
@@ -1211,7 +1212,7 @@ mod tests {
 
     #[test]
     fn test_server_initialization() {
-        let server = DebugServer::new(None, None, None).expect("Failed to create server");
+        let server = DebugServer::new(None, None, None, None, Vec::new()).expect("Failed to create server");
         assert!(server.engine.is_none());
         assert!(server.token.is_none());
         assert!(server.tls_config.is_none());
@@ -1221,7 +1222,7 @@ mod tests {
     fn test_server_with_token() {
         let token = "test-token-12345678".to_string();
         let server =
-            DebugServer::new(Some(token.clone()), None, None).expect("Failed to create server");
+            DebugServer::new(Some(token.clone()), None, None, None, Vec::new()).expect("Failed to create server");
         assert_eq!(server.token, Some(token));
     }
 }

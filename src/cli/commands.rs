@@ -519,6 +519,8 @@ pub fn run(args: RunArgs, verbosity: Verbosity) -> Result<()> {
             token: args.token,
             tls_cert: args.tls_cert,
             tls_key: args.tls_key,
+            repeat: args.repeat,
+            storage_filter: args.storage_filter,
         });
     }
 
@@ -531,6 +533,10 @@ pub fn run(args: RunArgs, verbosity: Verbosity) -> Result<()> {
                 contract: args.contract.clone(),
                 function: args.function.clone(),
                 args: args.args.clone(),
+                tls_cert: args.tls_cert.clone(),
+                tls_key: args.tls_key.clone(),
+                tls_ca: None, // tls_ca is not in RunArgs
+                connect_timeout: args.connect_timeout,
             },
             verbosity,
         );
@@ -1859,6 +1865,7 @@ pub fn remote(args: RemoteArgs, _verbosity: Verbosity) -> Result<()> {
     config.tls_cert = args.tls_cert.clone();
     config.tls_key = args.tls_key.clone();
     config.tls_ca = args.tls_ca.clone();
+    config.timeouts.connect = std::time::Duration::from_secs(args.connect_timeout);
     let mut client = crate::client::RemoteClient::connect_with_config(&args.remote, args.token.clone(), config)?;
 
     if let Some(contract) = &args.contract {
