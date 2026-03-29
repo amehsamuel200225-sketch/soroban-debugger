@@ -360,6 +360,10 @@ pub struct RunArgs {
     #[arg(long, default_value = "30")]
     pub timeout: u64,
 
+    /// Initial TCP connection timeout in seconds when in remote mode (default: 10)
+    #[arg(long, default_value = "10")]
+    pub connect_timeout: u64,
+
     /// Trigger a prominent alert when a critical storage key is modified (repeatable)
     #[arg(long, value_name = "KEY_PATTERN")]
     pub alert_on_change: Vec<String>,
@@ -1090,6 +1094,10 @@ pub struct RemoteArgs {
     /// Function arguments as JSON array
     #[arg(short, long)]
     pub args: Option<String>,
+
+    /// Initial TCP connection timeout in seconds (default: 10)
+    #[arg(long, default_value = "10")]
+    pub connect_timeout: u64,
 }
 
 #[derive(Parser)]

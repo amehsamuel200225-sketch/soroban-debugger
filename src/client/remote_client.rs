@@ -18,6 +18,7 @@ pub struct RequestTimeouts {
     pub ping: Duration,
     pub inspect: Duration,
     pub get_storage: Duration,
+    pub connect: Duration,
 }
 
 impl Default for RequestTimeouts {
@@ -27,6 +28,7 @@ impl Default for RequestTimeouts {
             ping: Duration::from_millis(2_000),
             inspect: Duration::from_millis(5_000),
             get_storage: Duration::from_millis(10_000),
+            connect: Duration::from_millis(10_000),
         }
     }
 }
@@ -48,6 +50,7 @@ impl Default for RetryPolicy {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct RemoteClientConfig {
     pub timeouts: RequestTimeouts,
     pub retry: RetryPolicy,
@@ -164,8 +167,35 @@ impl RemoteClient {
     }
 
     fn create_stream(addr: &str, config: &RemoteClientConfig) -> Result<RemoteStream> {
-        let tcp_stream = TcpStream::connect(addr).map_err(|e| {
-            DebuggerError::NetworkError(format!("Failed to connect to {}: {}", addr, e))
+        use std::net::ToSocketAddrs;
+        let addrs = addr.to_socket_addrs().map_err(|e| {
+            DebuggerError::NetworkError(format!("Failed to resolve address {}: {}", addr, e))
+        })?;
+
+        let mut last_err = None;
+        let mut tcp_stream = None;
+
+        for socket_addr in addrs {
+            match TcpStream::connect_timeout(&socket_addr, config.timeouts.connect) {
+                Ok(stream) => {
+                    tcp_stream = Some(stream);
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            }
+        }
+
+        let tcp_stream = tcp_stream.ok_or_else(|| {
+            DebuggerError::NetworkError(format!(
+                "Failed to connect to {}: {}",
+                addr,
+                last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "No addresses found".to_string())
+            ))
         })?;
 
         if config.tls_cert.is_some() || config.tls_key.is_some() || config.tls_ca.is_some() {
@@ -194,11 +224,11 @@ impl RemoteClient {
                 }
             }
 
-            let mut client_config = ClientConfig::builder()
+            let builder = ClientConfig::builder()
                 .with_safe_defaults()
                 .with_root_certificates(root_store);
 
-            if let (Some(ref cert_path), Some(ref key_path)) = (&config.tls_cert, &config.tls_key) {
+            let client_config = if let (Some(ref cert_path), Some(ref key_path)) = (&config.tls_cert, &config.tls_key) {
                 let cert_file = std::fs::File::open(cert_path).map_err(|e| {
                     DebuggerError::FileError(format!("Failed to open client cert {:?}: {}", cert_path, e))
                 })?;
@@ -217,13 +247,15 @@ impl RemoteClient {
                     .map_err(|e| DebuggerError::FileError(format!("Failed to parse client key: {}", e)))?;
                 
                 if let Some(key) = keys.into_iter().next() {
-                    client_config = client_config.with_client_auth_cert(certs, PrivateKey(key)).map_err(|e| {
+                    builder.with_client_auth_cert(certs, PrivateKey(key)).map_err(|e| {
                         DebuggerError::FileError(format!("Failed to set client certificate: {}", e))
-                    })?;
+                    })?
+                } else {
+                    builder.with_no_client_auth()
                 }
             } else {
-                client_config = client_config.with_no_client_auth();
-            }
+                builder.with_no_client_auth()
+            };
 
             let host = addr.split(':').next().unwrap_or("localhost");
             let server_name = ServerName::try_from(host).map_err(|e| {
@@ -1038,6 +1070,9 @@ mod tests {
             },
             heartbeat_interval_ms: None,
             idle_timeout_ms: None,
+            tls_ca: None,
+            tls_cert: None,
+            tls_key: None,
         };
 
         let mut client =
@@ -1128,6 +1163,9 @@ mod tests {
             },
             heartbeat_interval_ms: None,
             idle_timeout_ms: None,
+            tls_ca: None,
+            tls_cert: None,
+            tls_key: None,
         };
 
         let mut client =
@@ -1142,5 +1180,23 @@ mod tests {
             );
         }
         assert!(seen.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn test_connect_timeout() {
+        use std::time::Instant;
+        
+        // Use an unreachable address from TEST-NET-1 (RFC 5737)
+        let addr = "192.0.2.1:9229"; 
+        let mut config = RemoteClientConfig::default();
+        config.timeouts.connect = Duration::from_millis(200);
+        
+        let start = Instant::now();
+        let result = RemoteClient::connect_with_config(addr, None, config);
+        let elapsed = start.elapsed();
+        
+        assert!(result.is_err(), "Connection should have failed");
+        assert!(elapsed < Duration::from_millis(1000), "Connect took too long: {:?}", elapsed);
+        assert!(elapsed >= Duration::from_millis(200), "Connect returned too fast: {:?}", elapsed);
     }
 }
